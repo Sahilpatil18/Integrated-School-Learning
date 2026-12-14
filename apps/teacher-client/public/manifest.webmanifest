@@ -1,0 +1,9 @@
+{
+  "name": "Classroom — School Learning Platform",
+  "short_name": "Classroom",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f3f3fa",
+  "theme_color": "#5046e5",
+  "icons": []
+}
