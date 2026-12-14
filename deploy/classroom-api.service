@@ -1,0 +1,27 @@
+# systemd unit: runs the Classroom API and restarts it on crash or reboot.
+# Installed by deploy/bootstrap.sh. Synthetic demo data only.
+[Unit]
+Description=Classroom API (FastAPI)
+After=network.target
+
+[Service]
+Type=simple
+User=classroom
+Group=classroom
+WorkingDirectory=/opt/classroom/api
+Environment=DATABASE_URL=sqlite:////opt/classroom/data/classroom.db
+Environment=PYTHONUNBUFFERED=1
+# One worker: SQLite has a single writer.
+ExecStart=/opt/classroom/venv/bin/uvicorn --factory app.main:create_app --host 127.0.0.1 --port 8140 --proxy-headers --forwarded-allow-ips 127.0.0.1
+Restart=always
+RestartSec=5
+# Hardening: the service can only write its own data folder.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/opt/classroom/data
+
+[Install]
+WantedBy=multi-user.target

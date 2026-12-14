@@ -1,0 +1,90 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  api:
+    name: API tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"   # same as the server
+          cache: pip
+          cache-dependency-path: services/api/requirements.txt
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+
+  web:
+    name: Web type-check and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/teacher-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/teacher-client/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npx vite build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: apps/teacher-client/dist
+          retention-days: 7
+
+  deploy:
+    name: Deploy to server
+    needs: [api, web]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    environment:
+      name: production
+      url: ${{ vars.APP_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: release/web
+      - name: Prepare release
+        run: |
+          mkdir -p release/api
+          rsync -a --exclude '__pycache__' --exclude '.venv' --exclude '*.db' --exclude '.pytest_cache' --exclude 'tests' services/api/ release/api/
+          echo "${GITHUB_SHA}" > release/REVISION
+      - name: Set up SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          echo "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+      - name: Upload release
+        run: |
+          rsync -az --delete -e "ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes" \
+            release/ "gh-deploy@${{ secrets.DEPLOY_HOST }}:/srv/classroom-release/"
+      - name: Install release
+        run: ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes "gh-deploy@${{ secrets.DEPLOY_HOST }}" sudo /usr/local/sbin/classroom-deploy
+      - name: Smoke test
+        run: |
+          curl -fsS "${{ vars.APP_URL }}/health"
+          curl -fsS "${{ vars.APP_URL }}/" | grep -q '<div id="root">'
+          code=$(curl -s -o /dev/null -w '%{http_code}' "${{ vars.APP_URL }}/v1/me/context")
+          test "$code" = 401 || { echo "expected 401 from the API without a token, got $code"; exit 1; }

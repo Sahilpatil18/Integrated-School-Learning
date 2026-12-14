@@ -70,6 +70,31 @@ $env:DATABASE_URL = "postgresql+psycopg://platform:platform_dev_only@127.0.0.1:5
 | §16 CSV-first integration | Roster CSV import (head teacher) |
 | Slice 2 Respond (sprint 4) | `teacher-client/src/respond.ts` rules on the device; `services/api/app/respond.py` validates decisions; see ADR-0003 |
 
+## Hosting and CI/CD
+
+Live demo (synthetic data, demo sign-in): https://classroom.154-61-69-151.sslip.io
+
+`.github/workflows/ci-cd.yml` runs on every push and pull request:
+
+1. **API tests**: `pytest` on Python 3.13, the same version as the server.
+2. **Web**: `tsc --noEmit` and `vite build`.
+3. **Deploy**: pushes to `main` only, after both pass. The workflow
+   - uploads the build and API code to `/srv/classroom-release` as `gh-deploy`;
+   - runs `sudo /usr/local/sbin/classroom-deploy`, the only command that user may run as root;
+   - smoke-tests `/health`, the app shell and the API.
+
+Server layout (set up once by `deploy/bootstrap.sh`):
+- `classroom-api.service` runs uvicorn on `127.0.0.1:8140` as the `classroom` user.
+- The database is SQLite at `/opt/classroom/data/classroom.db`. The first deploy seeds it, and later deploys keep it.
+- nginx serves `/var/www/classroom` and proxies `/v1/` and `/health` to the API.
+- The Let's Encrypt certificate is renewed by certbot.
+
+GitHub settings:
+- Secrets: `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS` and `DEPLOY_HOST`.
+- Variable: `APP_URL`.
+
+To reset the demo data, run `rm /opt/classroom/data/classroom.db` on the server, then re-run the workflow.
+
 ## Known limits of this step (deliberate)
 - **Auth is dev-only bearer codes.** Replace with an OIDC provider and an offline PIN (guide §5.1, §15.1).
 - **Only observations sync upward.** Learner-profile edits (field-level LWW) and plans (state machine) come with Slice 2.

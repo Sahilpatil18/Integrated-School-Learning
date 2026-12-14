@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Installs the release that CI copied to /srv/classroom-release.
+# Installed as /usr/local/sbin/classroom-deploy (root-owned). The gh-deploy user
+# may run it with sudo and nothing else; it takes no arguments.
+set -euo pipefail
+
+REL=/srv/classroom-release
+APP=/opt/classroom
+WEB=/var/www/classroom
+DB=$APP/data/classroom.db
+PORT=8140
+
+test -f "$REL/api/requirements.txt" || { echo "no API in $REL"; exit 1; }
+test -f "$REL/web/index.html"       || { echo "no web build in $REL"; exit 1; }
+
+echo "-> API code"
+install -d -o root -g root -m 755 "$APP/api"
+rsync -a --delete --chown=root:root --exclude '__pycache__' --exclude '*.db' --exclude 'tests' "$REL/api/" "$APP/api/"
+
+echo "-> Python packages"
+if [ ! -x "$APP/venv/bin/python" ]; then python3 -m venv "$APP/venv"; fi
+REQ_SHA=$(sha256sum "$APP/api/requirements.txt" | cut -d' ' -f1)
+if [ "$(cat "$APP/.requirements.sha" 2>/dev/null)" != "$REQ_SHA" ]; then
+  "$APP/venv/bin/pip" install -q --upgrade pip
+  "$APP/venv/bin/pip" install -q -r "$APP/api/requirements.txt"
+  echo "$REQ_SHA" > "$APP/.requirements.sha"
+fi
+
+echo "-> Database"
+install -d -o classroom -g classroom -m 750 "$APP/data"
+if [ ! -f "$DB" ]; then
+  echo "   first deploy: seeding synthetic demo data"
+  (cd "$APP/api" && sudo -u classroom env DATABASE_URL="sqlite:///$DB" PYTHONIOENCODING=utf-8 "$APP/venv/bin/python" -m app.seed >/dev/null)
+fi
+
+echo "-> Restart API"
+systemctl restart classroom-api
+for i in $(seq 1 30); do
+  if curl -fsS "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then break; fi
+  sleep 1
+  if [ "$i" = 30 ]; then echo "API did not become healthy"; journalctl -u classroom-api -n 40 --no-pager; exit 1; fi
+done
+
+echo "-> Web app"
+install -d -m 755 "$WEB"
+rsync -a --delete --chown=root:root "$REL/web/" "$WEB/"
+
+echo "Deployed $(cat "$REL/REVISION" 2>/dev/null || echo unknown)"
